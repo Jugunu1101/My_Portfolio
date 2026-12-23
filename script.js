@@ -7,41 +7,71 @@
    ══════════════════════════════════════════════════════════════════ */
 
 // ─────────── DATA FETCHING ───────────
-async function fetchData(url) {
+async function fetchData(url, fallbackKey) {
+  const fallback = fallbackKey && window.__PORTFOLIO_DATA__ ? window.__PORTFOLIO_DATA__[fallbackKey] : null;
+
+  // Browsers block fetch() on file:// URLs; use bundled fallback data seamlessly
+  if (window.location.protocol === 'file:' && fallback) {
+    return fallback;
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined
+    });
     if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    return await response.json();
+    const data = await response.json();
+    if (!data) throw new Error('Empty JSON response');
+    return data;
   } catch (error) {
+    if (fallback) {
+      console.warn(`Using fallback data for ${url}:`, error.message);
+      return fallback;
+    }
     console.error(`Could not load data from ${url}:`, error);
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 // ─────────── LOADING SCREEN ───────────
+let _loaderDismissed = false;
+function dismissLoadingScreen() {
+  if (_loaderDismissed) return;
+  _loaderDismissed = true;
+  const loader = document.getElementById('loading-screen');
+  if (loader) {
+    loader.classList.add('hide');
+    setTimeout(() => loader.remove(), 600);
+  }
+  initScrollReveals();
+  animateCounters();
+}
+
 window.addEventListener('load', () => {
-  setTimeout(() => {
-    const loader = document.getElementById('loading-screen');
-    if (loader) {
-      loader.classList.add('hide');
-      setTimeout(() => loader.remove(), 600);
-    }
-    // Trigger initial reveals
-    initScrollReveals();
-    animateCounters();
-  }, 1800);
+  setTimeout(dismissLoadingScreen, 1200);
 });
+// Safety fallback in case an external CDN resource hangs
+setTimeout(dismissLoadingScreen, 3200);
 
 // ─────────── THREE.JS WIREFRAME GLOBE ───────────
 function initThreeGlobe() {
   const canvas = document.getElementById('hero-canvas');
   if (!canvas || typeof THREE === 'undefined') return;
 
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(60, canvas.clientWidth / canvas.clientHeight, 0.1, 1000);
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-  renderer.setSize(canvas.clientWidth, canvas.clientHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  try {
+    const scene = new THREE.Scene();
+    const width = canvas.clientWidth || window.innerWidth;
+    const height = canvas.clientHeight || window.innerHeight;
+    const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
   // Wireframe globe
   const globeGeo = new THREE.IcosahedronGeometry(5, 3);
@@ -109,13 +139,17 @@ function initThreeGlobe() {
 
   // Resize handler
   window.addEventListener('resize', () => {
+    if (!canvas.clientWidth || !canvas.clientHeight) return;
     camera.aspect = canvas.clientWidth / canvas.clientHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(canvas.clientWidth, canvas.clientHeight);
   });
 
-  // Store references for theme updates
-  window._threeRefs = { globeMat, innerMat, particleMat };
+    // Store references for theme updates
+    window._threeRefs = { globeMat, innerMat, particleMat };
+  } catch (err) {
+    console.warn('Three.js WebGL unavailable, continuing without 3D background:', err);
+  }
 }
 
 // ─────────── TYPEWRITER EFFECT ───────────
@@ -160,20 +194,47 @@ function initTypewriter() {
 }
 
 // ─────────── SCROLL REVEAL ANIMATIONS ───────────
-function initScrollReveals() {
-  const reveals = document.querySelectorAll('.reveal');
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        const delay = entry.target.style.transitionDelay || '0ms';
-        entry.target.style.transitionDelay = delay;
-        entry.target.classList.add('active');
-        observer.unobserve(entry.target);
-      }
-    });
-  }, { threshold: 0.1, rootMargin: '0px 0px -40px 0px' });
+let _revealScrollBound = false;
+function revealVisibleElements() {
+  const reveals = document.querySelectorAll('.reveal:not(.active)');
+  const triggerBottom = window.innerHeight * 0.98;
+  reveals.forEach(el => {
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= triggerBottom) {
+      el.classList.add('active');
+    }
+  });
+}
 
-  reveals.forEach(el => observer.observe(el));
+function initScrollReveals() {
+  const reveals = document.querySelectorAll('.reveal:not(.active)');
+  if (!reveals.length) return;
+
+  revealVisibleElements();
+
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('active');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.01, rootMargin: '0px 0px 40px 0px' });
+
+    reveals.forEach(el => {
+      if (!el.classList.contains('active')) observer.observe(el);
+    });
+  } else {
+    reveals.forEach(el => el.classList.add('active'));
+  }
+
+  if (!_revealScrollBound) {
+    _revealScrollBound = true;
+    window.addEventListener('scroll', revealVisibleElements, { passive: true });
+    window.addEventListener('resize', revealVisibleElements, { passive: true });
+    window.addEventListener('hashchange', revealVisibleElements, { passive: true });
+  }
 }
 
 // ─────────── MOBILE HAMBURGER MENU ───────────
@@ -182,6 +243,7 @@ function initMobileMenu() {
   const drawer = document.getElementById('mobile-drawer');
   const backdrop = document.getElementById('drawer-backdrop');
   const icon = document.getElementById('hamburger-icon');
+  if (!btn || !drawer || !backdrop || !icon) return;
   const links = document.querySelectorAll('.mobile-nav-link');
   let isOpen = false;
 
@@ -202,9 +264,12 @@ function initMobileMenu() {
     document.body.style.overflow = '';
   }
 
-  btn?.addEventListener('click', toggle);
-  backdrop?.addEventListener('click', close);
+  btn.addEventListener('click', toggle);
+  backdrop.addEventListener('click', close);
   links.forEach(link => link.addEventListener('click', close));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+  });
   document.getElementById('mobile-resume-btn')?.addEventListener('click', () => {
     close();
     openResumeModal();
@@ -249,10 +314,15 @@ function animateCounters() {
   const observer = new IntersectionObserver((entries) => {
     entries.forEach(entry => {
       if (entry.isIntersecting) {
-        const target = parseInt(entry.target.dataset.count);
+        if (entry.target.dataset.animated === 'true') {
+          observer.unobserve(entry.target);
+          return;
+        }
+        entry.target.dataset.animated = 'true';
+        const target = parseInt(entry.target.dataset.count, 10) || 0;
         let current = 0;
         const duration = 1500;
-        const increment = target / (duration / 16);
+        const increment = Math.max(target / (duration / 16), 0.1);
 
         function update() {
           current += increment;
@@ -267,7 +337,7 @@ function animateCounters() {
         observer.unobserve(entry.target);
       }
     });
-  }, { threshold: 0.5 });
+  }, { threshold: 0.2 });
 
   counters.forEach(c => observer.observe(c));
 }
@@ -276,22 +346,26 @@ function animateCounters() {
 function initActiveNav() {
   const sections = document.querySelectorAll('section[id]');
   const navLinks = document.querySelectorAll('.nav-link');
+  if (!sections.length || !navLinks.length) return;
+
+  function setActive(id) {
+    navLinks.forEach(link => {
+      const isActive = link.dataset.section === id;
+      link.classList.toggle('text-cyber', isActive);
+      const underline = link.querySelector('span');
+      if (underline) {
+        underline.style.width = isActive ? '100%' : '';
+      }
+    });
+  }
 
   const observer = new IntersectionObserver((entries) => {
     entries.forEach(entry => {
       if (entry.isIntersecting) {
-        const id = entry.target.id;
-        navLinks.forEach(link => {
-          const isActive = link.dataset.section === id;
-          link.classList.toggle('text-cyber', isActive);
-          const underline = link.querySelector('span');
-          if (underline) {
-            underline.style.width = isActive ? '100%' : '';
-          }
-        });
+        setActive(entry.target.id);
       }
     });
-  }, { threshold: 0.3, rootMargin: '-80px 0px -50% 0px' });
+  }, { threshold: [0, 0.15, 0.3], rootMargin: '-15% 0px -55% 0px' });
 
   sections.forEach(s => observer.observe(s));
 }
@@ -300,12 +374,24 @@ function initActiveNav() {
 function initSmoothScroll() {
   document.querySelectorAll('a[href^="#"]').forEach(anchor => {
     anchor.addEventListener('click', (e) => {
+      const href = anchor.getAttribute('href');
+      if (!href) return;
       e.preventDefault();
-      const target = document.querySelector(anchor.getAttribute('href'));
+      if (href === '#') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      let target = null;
+      try {
+        target = document.querySelector(href);
+      } catch (_) {
+        return;
+      }
       if (target) {
-        const offset = 80;
-        const top = target.getBoundingClientRect().top + window.pageYOffset - offset;
+        const offset = 16;
+        const top = Math.max(0, target.getBoundingClientRect().top + window.pageYOffset - offset);
         window.scrollTo({ top, behavior: 'smooth' });
+        setTimeout(revealVisibleElements, 300);
       }
     });
   });
@@ -387,16 +473,46 @@ function initTiltCards() {
   });
 }
 
-// ─────────── FORM VALIDATION ───────────
-function initFormValidation() {
+// ─────────── FORM VALIDATION & REAL-TIME EMAIL ───────────
+function showFormStatus(el, html, variant = 'success') {
+  if (!el) return;
+  el.classList.remove('hidden', 'bg-cyber/10', 'border-cyber/20', 'bg-amber-500/10', 'border-amber-500/30', 'bg-red-500/10', 'border-red-500/30');
+  if (variant === 'error') {
+    el.classList.add('bg-red-500/10', 'border-red-500/30');
+  } else if (variant === 'warning') {
+    el.classList.add('bg-amber-500/10', 'border-amber-500/30');
+  } else {
+    el.classList.add('bg-cyber/10', 'border-cyber/20');
+  }
+  el.innerHTML = html;
+}
+
+function bindCopyButton(btn, text, copiedHtml) {
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    const original = btn.innerHTML;
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.innerHTML = copiedHtml;
+      setTimeout(() => { btn.innerHTML = original; }, 2000);
+    } catch (_) {
+      btn.textContent = text;
+    }
+  });
+}
+
+function initFormValidation(contactConfig = {}) {
   const form = document.getElementById('contact-form');
   if (!form) return;
 
-  form.addEventListener('submit', (e) => {
+  const contactEmail = contactConfig.email || 'nitinnegi7505@gmail.com';
+  const formEndpoint = contactConfig.formEndpoint || `https://formsubmit.co/ajax/${contactEmail}`;
+
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     let isValid = true;
 
-    // Clear previous errors
+    // Clear previous errors & status
     form.querySelectorAll('.form-error').forEach(el => {
       el.classList.add('hidden');
       el.textContent = '';
@@ -404,6 +520,8 @@ function initFormValidation() {
     form.querySelectorAll('input, textarea').forEach(el => {
       el.classList.remove('border-red-500');
     });
+    const success = document.getElementById('form-success');
+    success?.classList.add('hidden');
 
     // Validate each field
     const fields = [
@@ -431,22 +549,125 @@ function initFormValidation() {
       }
     });
 
-    if (isValid) {
-      // Show success
-      const btn = document.getElementById('submit-btn');
-      const success = document.getElementById('form-success');
-      btn.innerHTML = '<i class="fa-solid fa-check-circle"></i> Sent!';
-      btn.classList.add('bg-emerald-600');
-      btn.disabled = true;
-      success?.classList.remove('hidden');
+    if (!isValid) return;
 
-      setTimeout(() => {
+    const nameVal = form.querySelector('[name="name"]').value.trim();
+    const emailVal = form.querySelector('[name="email"]').value.trim();
+    const subjectVal = form.querySelector('[name="subject"]').value.trim();
+    const messageVal = form.querySelector('[name="message"]').value.trim();
+
+    const mailtoBody = `From: ${nameVal} (${emailVal})\n\n${messageVal}`;
+    const mailtoUrl = `mailto:${encodeURIComponent(contactEmail)}?subject=${encodeURIComponent(subjectVal)}&body=${encodeURIComponent(mailtoBody)}`;
+    const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(contactEmail)}&su=${encodeURIComponent(subjectVal)}&body=${encodeURIComponent(mailtoBody)}`;
+    const fallbackActions = `
+      <div class="mt-3 flex flex-wrap items-center justify-center gap-2">
+        <a href="${gmailUrl}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-cyber text-terminal font-mono text-xs font-bold hover:bg-cyber-dark transition-colors">
+          <i class="fa-solid fa-envelope mr-1"></i> Send via Gmail
+        </a>
+        <a href="${mailtoUrl}" class="px-3 py-1.5 rounded-lg bg-zinc-200 dark:bg-terminal border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-mono text-xs font-semibold hover:border-cyber transition-colors">
+          <i class="fa-solid fa-paper-plane mr-1"></i> Email App
+        </a>
+        <button type="button" id="copy-contact-msg-btn" class="px-3 py-1.5 rounded-lg bg-zinc-200 dark:bg-terminal border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-mono text-xs font-semibold hover:border-cyber transition-colors">
+          <i class="fa-regular fa-copy mr-1"></i> Copy Email
+        </button>
+      </div>
+    `;
+    const bindCopyAction = () => {
+      bindCopyButton(
+        document.getElementById('copy-contact-msg-btn'),
+        contactEmail,
+        `<i class="fa-solid fa-check mr-1 text-cyber"></i> Copied ${contactEmail}`
+      );
+    };
+
+    const btn = document.getElementById('submit-btn');
+    const resetButton = () => {
+      if (!btn) return;
+      btn.innerHTML = 'Send Message <i class="fa-solid fa-paper-plane"></i>';
+      btn.classList.remove('bg-emerald-600');
+      btn.disabled = false;
+    };
+
+    if (btn) {
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Sending...';
+      btn.disabled = true;
+    }
+
+    if (window.location.protocol === 'file:') {
+      resetButton();
+      showFormStatus(
+        success,
+        `<p class="text-amber-400 font-mono text-xs sm:text-sm font-semibold">Direct form submit needs an HTTP server, or send directly right now:</p>${fallbackActions}`,
+        'warning'
+      );
+      bindCopyAction();
+      return;
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 10000) : null;
+
+    try {
+      const formData = new FormData();
+      formData.append('name', nameVal);
+      formData.append('email', emailVal);
+      formData.append('_replyto', emailVal);
+      formData.append('subject', subjectVal);
+      formData.append('_subject', `[Portfolio] ${subjectVal}`);
+      formData.append('message', messageVal);
+      formData.append('_template', 'table');
+
+      const response = await fetch(formEndpoint, {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json'
+        },
+        body: formData,
+        signal: controller ? controller.signal : undefined
+      });
+
+      const result = await response.json().catch(() => ({}));
+      const isSuccess = response.ok && (result.success === 'true' || result.success === true);
+      const needsActivation = typeof result.message === 'string' && result.message.toLowerCase().includes('activat');
+
+      if (isSuccess) {
+        if (btn) {
+          btn.innerHTML = '<i class="fa-solid fa-check-circle"></i> Sent!';
+          btn.classList.add('bg-emerald-600');
+        }
+        showFormStatus(
+          success,
+          `<p class="text-cyber font-mono text-sm font-bold"><i class="fa-solid fa-check-circle mr-1"></i> Message sent to ${contactEmail}!</p>`,
+          'success'
+        );
         form.reset();
-        btn.innerHTML = 'Send Message <i class="fa-solid fa-paper-plane"></i>';
-        btn.classList.remove('bg-emerald-600');
-        btn.disabled = false;
-        success?.classList.add('hidden');
-      }, 3000);
+        setTimeout(() => {
+          resetButton();
+          success?.classList.add('hidden');
+        }, 5000);
+      } else if (needsActivation) {
+        resetButton();
+        showFormStatus(
+          success,
+          `<p class="text-amber-400 font-mono text-xs sm:text-sm font-semibold"><i class="fa-solid fa-envelope-open-text mr-1"></i> FormSubmit needs one-time activation in <strong>${contactEmail}</strong> (check Inbox/Spam for "Activate Form"). Until then, send directly below:</p>${fallbackActions}`,
+          'warning'
+        );
+        bindCopyAction();
+      } else {
+        throw new Error(result.message || `Server returned ${response.status}`);
+      }
+    } catch (err) {
+      console.error('Contact form error:', err);
+      resetButton();
+      const reason = err?.name === 'AbortError' ? 'Request timed out' : err.message;
+      showFormStatus(
+        success,
+        `<p class="text-red-400 font-mono text-xs sm:text-sm font-semibold"><i class="fa-solid fa-triangle-exclamation mr-1"></i> Automatic send unavailable (${reason}). Send directly right now:</p>${fallbackActions}`,
+        'error'
+      );
+      bindCopyAction();
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   });
 }
@@ -465,7 +686,7 @@ function openResumeModal() {
 
 function closeResumeModal() {
   const modal = document.getElementById('resume-modal');
-  if (!modal) return;
+  if (!modal || modal.classList.contains('hidden')) return;
   modal.style.opacity = '0';
   document.body.style.overflow = '';
   setTimeout(() => {
@@ -505,15 +726,17 @@ function renderAbout(data) {
   const container = document.getElementById('about-container');
   if (!container || !data) return;
 
-  const keywordsHTML = data.keywords.map(kw => 
+  const keywordsHTML = (data.keywords || []).map(kw => 
     `<span class="px-3.5 py-1.5 bg-zinc-50 dark:bg-terminal border border-zinc-200 dark:border-zinc-800 rounded-xl text-xs font-semibold font-mono">${kw}</span>`
   ).join('');
+
+  const profileFallbackSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='500' viewBox='0 0 400 500'%3E%3Crect width='400' height='500' fill='%23111820'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%2300ff41' font-family='monospace' font-size='20'%3ENitin Negi%3C/text%3E%3C/svg%3E";
 
   container.innerHTML = `
     <div class="lg:col-span-4 reveal">
       <div class="relative rounded-[2rem] overflow-hidden border-2 border-cyber/30 shadow-2xl shadow-cyber/10 group">
         <div class="absolute inset-0 bg-cyber/20 opacity-0 group-hover:opacity-100 transition-opacity duration-500 z-10 mix-blend-overlay"></div>
-        <img src="assets/images/profile.jpg" alt="Nitin Negi" class="w-full h-full object-cover aspect-[3/4] group-hover:scale-105 transition-transform duration-700" onerror="this.src='https://via.placeholder.com/400x500?text=Profile+Photo'">
+        <img src="assets/images/profile.jpg" alt="Nitin Negi" class="w-full h-full object-cover aspect-[3/4] group-hover:scale-105 transition-transform duration-700" onerror="this.onerror=null;this.src='${profileFallbackSvg}'">
       </div>
     </div>
     <div class="lg:col-span-8 bg-white dark:bg-surface rounded-[2rem] p-6 sm:p-10 border border-zinc-200 dark:border-zinc-700/60 shadow-sm hover:border-cyber/40 transition-all duration-300 reveal flex flex-col justify-center" style="transition-delay:100ms;">
@@ -521,12 +744,12 @@ function renderAbout(data) {
             <span class="w-3 h-3 rounded-full bg-cyber animate-pulse"></span>
             Cybersecurity Enthusiast & BCA Student
         </h3>
-        <p class="text-zinc-600 dark:text-zinc-400 leading-relaxed text-base sm:text-lg mb-6">${data.bioParagraph1}</p>
-        <p class="text-zinc-600 dark:text-zinc-400 leading-relaxed text-base sm:text-lg mb-8">${data.bioParagraph2}</p>
+        <p class="text-zinc-600 dark:text-zinc-400 leading-relaxed text-base sm:text-lg mb-6">${data.bioParagraph1 || ''}</p>
+        <p class="text-zinc-600 dark:text-zinc-400 leading-relaxed text-base sm:text-lg mb-8">${data.bioParagraph2 || ''}</p>
         <div class="flex flex-wrap gap-2.5 mb-8">${keywordsHTML}</div>
         
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-6 border-t border-zinc-200 dark:border-zinc-800">
-            ${data.stats.map(stat => `
+            ${(data.stats || []).map(stat => `
                 <div>
                     <p class="text-3xl font-heading font-extrabold text-cyber" data-count="${stat.count}">0</p>
                     <p class="text-xs text-zinc-500 font-mono mt-1">${stat.label}</p>
@@ -539,16 +762,16 @@ function renderAbout(data) {
 
 function renderSkills(data) {
   const container = document.getElementById('skills-container');
-  if (!container || !data) return;
+  if (!container || !Array.isArray(data)) return;
 
   container.innerHTML = data.map((category, idx) => `
     <div class="group tilt-card bg-zinc-50 dark:bg-surface rounded-[2rem] p-7 border border-zinc-200 dark:border-zinc-700/60 hover:border-cyber hover:shadow-xl hover:shadow-cyber/5 transition-all duration-300 reveal" style="transition-delay:${(idx%3)*100}ms;">
         <div class="w-12 h-12 rounded-2xl bg-white dark:bg-terminal flex items-center justify-center text-cyber text-xl mb-5 shadow-sm group-hover:bg-cyber group-hover:text-terminal transition-all">
-            <i class="${category.icon}"></i>
+            <i class="${category.icon || 'fa-solid fa-code'}"></i>
         </div>
-        <h4 class="font-heading text-lg font-bold mb-4">${category.category}</h4>
+        <h4 class="font-heading text-lg font-bold mb-4">${category.category || ''}</h4>
         <div class="space-y-3">
-            ${category.items.map(item => `
+            ${(category.items || []).map(item => `
                 <div>
                     <div class="flex justify-between text-xs font-mono mb-1"><span>${item.name}</span><span class="text-cyber">${item.proficiency}%</span></div>
                     <div class="h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden"><div class="skill-fill bg-gradient-to-r from-cyber to-cyber-dark rounded-full" data-width="${item.proficiency}" style="width:0%"></div></div>
@@ -561,7 +784,7 @@ function renderSkills(data) {
 
 function renderEducation(data) {
   const container = document.getElementById('education-container');
-  if (!container || !data) return;
+  if (!container || !Array.isArray(data)) return;
 
   container.innerHTML = data.map((edu, idx) => `
     <div class="p-8 rounded-[2rem] bg-zinc-50 dark:bg-surface border border-zinc-200 dark:border-zinc-700/60 reveal tilt-card" style="transition-delay:${idx*100}ms;">
@@ -581,6 +804,7 @@ function renderEducation(data) {
 
 function renderCertifications(data) {
   const container = document.getElementById('certifications-container');
+  const resumeCerts = document.getElementById('resume-certs');
   if (!container || !data) return;
 
   const certsHTML = data.map((cert, idx) => `
@@ -590,7 +814,7 @@ function renderCertifications(data) {
             <p class="text-xs text-cyber font-mono mb-4 flex items-center gap-2"><i class="fa-solid fa-award"></i> ${cert.issuer}</p>
         </div>
         ${cert.image ? `
-        <div class="relative overflow-hidden rounded-xl border border-zinc-100 dark:border-zinc-800/50 bg-zinc-50 dark:bg-zinc-900 aspect-[4/3] flex items-center justify-center cursor-pointer" onclick="openImageModal('${cert.image}', '${cert.name}')">
+        <div class="cert-image-trigger relative overflow-hidden rounded-xl border border-zinc-100 dark:border-zinc-800/50 bg-zinc-50 dark:bg-zinc-900 aspect-[4/3] flex items-center justify-center cursor-pointer" data-cert-image="${cert.image}" data-cert-title="${cert.name.replace(/"/g, '&quot;')}">
             <img src="${cert.image}" alt="${cert.name}" class="w-full h-full object-contain p-2 transition-transform duration-500 group-hover:scale-105">
             <div class="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors duration-300 flex items-center justify-center">
                 <i class="fa-solid fa-expand text-white opacity-0 group-hover:opacity-100 text-2xl transition-opacity duration-300 drop-shadow-md"></i>
@@ -610,6 +834,84 @@ function renderCertifications(data) {
         ${certsHTML}
     </div>
   `;
+
+  container.querySelectorAll('.cert-image-trigger').forEach(trigger => {
+    trigger.addEventListener('click', () => {
+      openImageModal(trigger.dataset.certImage, trigger.dataset.certTitle);
+    });
+  });
+
+  if (resumeCerts) {
+    resumeCerts.innerHTML = data.map(cert =>
+      `<li><strong>${cert.name}:</strong> ${cert.issuer}</li>`
+    ).join('');
+  }
+}
+
+function renderContact(data) {
+  const container = document.getElementById('contact-info-container');
+  if (!container || !data) return;
+
+  const email = data.email || 'nitinnegi7505@gmail.com';
+  const linkedinUrl = data.linkedin?.url || 'https://linkedin.com/in/nitin-negi-123a4b339';
+  const linkedinDisplay = data.linkedin?.display || 'Nitin Negi';
+  const githubUrl = data.github?.url || 'https://github.com/Jugunu1101';
+  const githubDisplay = data.github?.display || 'github.com/Jugunu1101';
+  const gmailComposeUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(email)}`;
+
+  container.innerHTML = `
+    <h3 class="text-cyber font-bold text-sm uppercase tracking-widest mb-2 font-mono">${data.eyebrow || '// Get In Touch'}</h3>
+    <h2 class="font-heading text-3xl sm:text-5xl font-extrabold tracking-tight mb-5">${data.heading || "Let's talk security."}</h2>
+    <p class="text-zinc-600 dark:text-zinc-400 text-base sm:text-lg mb-8 max-w-md">${data.description || ''}</p>
+
+    <div class="space-y-4">
+        <div class="flex items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-surface border border-zinc-200 dark:border-zinc-700/60 hover:border-cyber transition-all">
+            <a href="mailto:${email}" class="flex items-center gap-4 min-w-0 flex-1">
+                <div class="w-11 h-11 shrink-0 rounded-xl bg-cyber/10 text-cyber flex items-center justify-center text-lg">
+                    <i class="fa-solid fa-envelope"></i>
+                </div>
+                <div class="min-w-0">
+                    <p class="text-xs text-zinc-500 font-medium font-mono">Email</p>
+                    <p class="font-bold text-sm sm:text-base truncate">${email}</p>
+                </div>
+            </a>
+            <div class="flex items-center gap-2 shrink-0">
+                <a href="${gmailComposeUrl}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-cyber/10 hover:bg-cyber text-cyber hover:text-terminal text-xs font-mono font-semibold transition-colors" title="Compose in Gmail">
+                    Gmail
+                </a>
+                <button type="button" id="copy-email-card-btn" class="px-2.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-terminal border border-zinc-200 dark:border-zinc-800 hover:border-cyber text-zinc-600 dark:text-zinc-300 hover:text-cyber text-xs font-mono transition-colors" title="Copy email address">
+                    <i class="fa-regular fa-copy"></i>
+                </button>
+            </div>
+        </div>
+
+        <a href="${linkedinUrl}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-4 p-4 rounded-2xl bg-white dark:bg-surface border border-zinc-200 dark:border-zinc-700/60 hover:border-cyber transition-all">
+            <div class="w-11 h-11 rounded-xl bg-cyber/10 text-cyber flex items-center justify-center text-lg">
+                <i class="fa-brands fa-linkedin-in"></i>
+            </div>
+            <div>
+                <p class="text-xs text-zinc-500 font-medium font-mono">LinkedIn</p>
+                <p class="font-bold text-sm sm:text-base">${linkedinDisplay}</p>
+            </div>
+        </a>
+
+        <a href="${githubUrl}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-4 p-4 rounded-2xl bg-white dark:bg-surface border border-zinc-200 dark:border-zinc-700/60 hover:border-cyber transition-all">
+            <div class="w-11 h-11 rounded-xl bg-cyber/10 text-cyber flex items-center justify-center text-lg">
+                <i class="fa-brands fa-github"></i>
+            </div>
+            <div>
+                <p class="text-xs text-zinc-500 font-medium font-mono">GitHub</p>
+                <p class="font-bold text-sm sm:text-base">${githubDisplay}</p>
+            </div>
+        </a>
+    </div>
+  `;
+
+  bindCopyButton(
+    document.getElementById('copy-email-card-btn'),
+    email,
+    '<i class="fa-solid fa-check text-cyber"></i>'
+  );
 }
 
 // ════════════════════════════════════════════════════════════
@@ -673,9 +975,9 @@ document.addEventListener('DOMContentLoaded', () => {
 function renderProjects(projectsData) {
   const grid = document.getElementById('projects-grid');
   const resumeProjects = document.getElementById('resume-projects');
-  if (!grid || !projectsData) return;
+  if (!grid || !Array.isArray(projectsData)) return;
   grid.innerHTML = '';
-  if(resumeProjects) resumeProjects.innerHTML = '';
+  if (resumeProjects) resumeProjects.innerHTML = '';
 
   projectsData.forEach((project, idx) => {
     // Main project card
@@ -683,8 +985,10 @@ function renderProjects(projectsData) {
     card.className = `group tilt-card bg-white dark:bg-surface rounded-[2rem] border border-zinc-200 dark:border-zinc-700/60 overflow-hidden hover:border-cyber hover:shadow-2xl hover:shadow-cyber/5 transition-all duration-300 flex flex-col reveal`;
     card.style.transitionDelay = `${(idx % 3) * 100}ms`;
 
-    const bulletsHTML = project.bullets.map(b => `<li>• ${b}</li>`).join('');
-    const tagsHTML = project.tags.map(t =>
+    const bullets = Array.isArray(project.bullets) ? project.bullets : [];
+    const tags = Array.isArray(project.tags) ? project.tags : [];
+    const bulletsHTML = bullets.map(b => `<li>• ${b}</li>`).join('');
+    const tagsHTML = tags.map(t =>
       `<span class="px-2.5 py-1 bg-zinc-100 dark:bg-terminal text-[11px] font-bold rounded-md font-mono border border-zinc-200 dark:border-zinc-800">${t}</span>`
     ).join('');
     
@@ -719,11 +1023,11 @@ function renderProjects(projectsData) {
     // Resume project entry
     if (resumeProjects) {
       const entry = document.createElement('div');
-      const resumeBullets = project.bullets.map(b => `<li>${b}</li>`).join('');
+      const resumeBullets = bullets.map(b => `<li>${b}</li>`).join('');
       entry.innerHTML = `
         <div class="flex flex-col sm:flex-row justify-between sm:items-center font-bold">
           <span>${project.title}</span>
-          <span class="text-xs text-cyber font-semibold font-mono">${project.tags.join(', ')}</span>
+          <span class="text-xs text-cyber font-semibold font-mono">${tags.join(', ')}</span>
         </div>
         <ul class="list-disc list-inside mt-1.5 space-y-1 text-zinc-600 dark:text-zinc-400">${resumeBullets}</ul>
       `;
@@ -747,39 +1051,70 @@ function initNavbarScroll() {
 }
 
 // ─────────── INIT EVERYTHING ───────────
-document.addEventListener('DOMContentLoaded', async () => {
-  // Load data concurrently
-  const [aboutData, skillsData, eduData, certsData, projectsData] = await Promise.all([
-    fetchData('data/about.json'),
-    fetchData('data/skills.json'),
-    fetchData('data/education.json'),
-    fetchData('data/certifications.json'),
-    fetchData('data/projects.json')
+let _appInitialized = false;
+async function initPortfolioApp() {
+  if (_appInitialized) return;
+  _appInitialized = true;
+
+  // Load data concurrently (uses data/*.json over HTTP, falls back to data/fallback.js on file://)
+  const [aboutData, skillsData, eduData, certsData, projectsData, contactData] = await Promise.all([
+    fetchData('data/about.json', 'about'),
+    fetchData('data/skills.json', 'skills'),
+    fetchData('data/education.json', 'education'),
+    fetchData('data/certifications.json', 'certifications'),
+    fetchData('data/projects.json', 'projects'),
+    fetchData('data/contact.json', 'contact')
   ]);
 
-  // Render components
-  if(aboutData) renderAbout(aboutData);
-  if(skillsData) renderSkills(skillsData);
-  if(eduData) renderEducation(eduData);
-  if(certsData) renderCertifications(certsData);
-  if(projectsData) renderProjects(projectsData);
+  // Sync hero dashboard counts from JSON data
+  const heroProjects = document.getElementById('hero-projects-count');
+  const heroCerts = document.getElementById('hero-certs-count');
+  if (heroProjects && Array.isArray(projectsData)) heroProjects.dataset.count = String(projectsData.length);
+  if (heroCerts && Array.isArray(certsData)) heroCerts.dataset.count = String(certsData.length);
 
-  // Initialize UI features (need slight delay for DOM to settle)
-  setTimeout(() => {
-    initThreeGlobe();
-    initTypewriter();
-    initMobileMenu();
-    initCursorGlow();
-    initSkillBars();
-    animateCounters();
-    initScrollReveals();
-    initActiveNav();
-    initSmoothScroll();
-    initBackToTop();
-    initThemeToggle();
-    initTiltCards();
-    initFormValidation();
-    initResumeModal();
-    initNavbarScroll();
-  }, 100);
-});
+  // Sync About stats counts dynamically if projects/certs loaded
+  if (aboutData && Array.isArray(aboutData.stats)) {
+    aboutData.stats = aboutData.stats.map(stat => {
+      if (stat.label === 'Projects' && Array.isArray(projectsData)) return { ...stat, count: projectsData.length };
+      if (stat.label === 'Certifications' && Array.isArray(certsData)) return { ...stat, count: certsData.length };
+      return stat;
+    });
+  }
+
+  // Initialize UI / render features safely (each guarded so one failure cannot block others)
+  const safeInit = (fn) => {
+    try { fn(); } catch (err) { console.warn('UI init warning:', err); }
+  };
+
+  // Render components independently
+  if (aboutData) safeInit(() => renderAbout(aboutData));
+  if (skillsData) safeInit(() => renderSkills(skillsData));
+  if (eduData) safeInit(() => renderEducation(eduData));
+  if (certsData) safeInit(() => renderCertifications(certsData));
+  if (projectsData) safeInit(() => renderProjects(projectsData));
+  if (contactData) safeInit(() => renderContact(contactData));
+
+  requestAnimationFrame(() => {
+    safeInit(initThreeGlobe);
+    safeInit(initTypewriter);
+    safeInit(initMobileMenu);
+    safeInit(initCursorGlow);
+    safeInit(initSkillBars);
+    safeInit(animateCounters);
+    safeInit(initScrollReveals);
+    safeInit(initActiveNav);
+    safeInit(initSmoothScroll);
+    safeInit(initBackToTop);
+    safeInit(initThemeToggle);
+    safeInit(initTiltCards);
+    safeInit(() => initFormValidation(contactData || undefined));
+    safeInit(initResumeModal);
+    safeInit(initNavbarScroll);
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPortfolioApp);
+} else {
+  initPortfolioApp();
+}

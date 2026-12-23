@@ -46,14 +46,14 @@
   },
   {
     "title": "Ai Lab Management System",
-    "category": "Web Devlopement",
-    "icon": "fa-solid fa-web",
+    "category": "Web Development",
+    "icon": "fa-solid fa-laptop-code",
     "color": "from-violet-500/15 to-purple-500/10",
-    "badge": "web ",
+    "badge": "Web App",
     "badgeColor": "text-violet-500",
     "bullets": [
       "Developed an AI-powered platform to monitor student coding performance and identify weak programming concepts.",
-      "Implemented automated code analysis, AI-generated quizzes personalized learning paths, and instructor analytics."
+      "Implemented automated code analysis, AI-generated quizzes, personalized learning paths, and instructor analytics."
     ],
     "tags": ["AI", "Web3"],
     "github": "https://github.com/Jugunu1101/Ai-Lab-Management-System",
