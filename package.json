@@ -1,30 +1,21 @@
 {
   "name": "portfolio",
   "version": "1.0.0",
-  "description": "",
-  "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
-  },
+  "private": true,
+  "description": "Personal cybersecurity portfolio built with static HTML, Tailwind CSS CDN, Vanilla JavaScript, and JSON data.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Jugunu1101/My-portfolio.git"
+    "url": "git+https://github.com/Jugunu1101/My_Portfolio.git"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "portfolio",
+    "cybersecurity",
+    "static-site"
+  ],
+  "author": "Nitin Negi",
   "license": "ISC",
-  "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/Jugunu1101/My-portfolio/issues"
+    "url": "https://github.com/Jugunu1101/My_Portfolio/issues"
   },
-  "homepage": "https://github.com/Jugunu1101/My-portfolio#readme",
-  "dependencies": {
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
-  },
-  "devDependencies": {
-    "@vitejs/plugin-react": "^6.1.1",
-    "vite": "^8.3.1"
-  }
+  "homepage": "https://github.com/Jugunu1101/My_Portfolio#readme"
 }
